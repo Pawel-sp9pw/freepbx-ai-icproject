@@ -326,6 +326,17 @@ exten => s,1,NoOp(AI IC Project Agent)
 
     <div class="card">
       <h2>IC Project</h2>
+      <label>Tryb integracji
+        <select name="icp_mode" id="icpMode" onchange="toggleICPMode()">
+          <option value="ticket" {% if s.icp_mode == "ticket" %}selected{% endif %}>Zgłoszenie (Ticket)</option>
+          <option value="task" {% if s.icp_mode == "task" %}selected{% endif %}>Zadanie (Task)</option>
+        </select>
+      </label>
+      <div id="icpTicketSettings">
+        <label>Slug lub UUID kontrahenta <input name="icp_contractor_slug" value="{{s.icp_contractor_slug}}"></label>
+        <label>Priorytet Ticket <select name="icp_ticket_priority">{% for p in [30,20,10] %}<option value="{{p}}" {% if s.icp_ticket_priority == p %}selected{% endif %}>{{p}}</option>{% endfor %}</select></label>
+        <p class="muted">Ticket nie wymaga projektu ani kolumny. Kontrahent jest wspólny dla zgłoszeń; firma dzwoniącego jest zapisywana w treści.</p>
+      </div>
       <p class="muted">
         Wpisz Instance slug i token. Projekt możesz wybrać z listy. Dla tablicy wklej
         pełny URL albo sam slug z końca adresu, np. <code>e12be5</code>. Panel pobierze
@@ -345,6 +356,7 @@ exten => s,1,NoOp(AI IC Project Agent)
         </div>
       </div>
 
+      <div id="icpTaskSettings">
       <button type="button" class="test" onclick="loadICPProjects()">Pobierz projekty</button>
       <span id="icpDiscoveryResult"></span>
 
@@ -395,6 +407,7 @@ exten => s,1,NoOp(AI IC Project Agent)
       </div>
 
       <button type="button" class="test" onclick="loadICPColumnsFromInput()">Pobierz kolumny tablicy</button>
+      </div>
       <button type="button" class="test" onclick="testICProject()">Test IC Project</button>
       <span id="icpResult"></span>
     </div>
@@ -454,6 +467,12 @@ PersistentKeepalive = 25"></textarea>
   </form>
 
   <script>
+  function toggleICPMode(){
+    const ticket=document.getElementById("icpMode").value==="ticket";
+    document.getElementById("icpTicketSettings").hidden=!ticket;
+    document.getElementById("icpTaskSettings").hidden=ticket;
+  }
+  toggleICPMode();
   function esc(value){
     return String(value ?? '').replace(/[&<>"']/g, c => ({
       '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -1456,6 +1475,8 @@ PersistentKeepalive = 25"></textarea>
     fd.append('icp_instance',document.querySelector('[name="icp_instance"]').value);
     fd.append('icp_token',document.querySelector('[name="icp_token"]').value);
     fd.append('icp_board_column',document.getElementById('icpBoardColumn').value);
+    fd.append('icp_mode',document.getElementById('icpMode').value);
+    fd.append('icp_contractor_slug',document.querySelector('[name="icp_contractor_slug"]').value);
 
     el.textContent=' test...';
     el.className='';

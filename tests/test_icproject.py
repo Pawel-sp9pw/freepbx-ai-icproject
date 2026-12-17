@@ -16,6 +16,7 @@ class FakeResponse:
 
 class FakeAsyncClient:
     last_payload = None
+    last_url = None
 
     def __init__(self, *args, **kwargs):
         pass
@@ -27,6 +28,7 @@ class FakeAsyncClient:
         return False
 
     async def post(self, url, headers=None, json=None):
+        type(self).last_url = url
         type(self).last_payload = json
         return FakeResponse()
 
@@ -72,6 +74,39 @@ class ICProjectRegressionTests(unittest.IsolatedAsyncioTestCase):
             await client.create_task(ticket, default_priority="normal")
 
         self.assertEqual(FakeAsyncClient.last_payload["priority"], "normal")
+
+
+class TicketTests(unittest.IsolatedAsyncioTestCase):
+    async def test_ticket_payload(self):
+        client = ICProjectClient("instance", "token")
+        contractor = "497f6eca-6276-4993-bfeb-53cbbbba6f08"
+        with patch("app.icproject.httpx.AsyncClient", FakeAsyncClient):
+            await client.create_ticket({
+                "title": "Awaria", "description": "Nie działa drukarka",
+                "caller": "600123456", "company": "Medica",
+            }, contractor)
+        payload = FakeAsyncClient.last_payload
+        self.assertTrue(FakeAsyncClient.last_url.endswith("/ticket/tickets"))
+        self.assertEqual(payload["contractorId"], contractor)
+        self.assertEqual(payload["priority"], 30)
+        self.assertEqual(payload["clientName"], "Medica")
+        self.assertIn("600123456", payload["content"])
+        self.assertIn("Nie działa drukarka", payload["content"])
+        self.assertNotIn("boardColumn", payload)
+
+    async def test_slug_resolution(self):
+        client = ICProjectClient("instance", "token")
+        contractor = "497f6eca-6276-4993-bfeb-53cbbbba6f08"
+        class ContractorResponse(FakeResponse):
+            def json(self):
+                return [{"id": contractor, "shortCode": "445efa"}]
+        class ContractorClient(FakeAsyncClient):
+            async def get(self, url, **kwargs):
+                return ContractorResponse()
+        with patch("app.icproject.httpx.AsyncClient", ContractorClient):
+            self.assertEqual(await client.resolve_contractor("445efa"), contractor)
+            with self.assertRaises(RuntimeError):
+                await client.resolve_contractor("unknown")
 
 
 if __name__ == "__main__":
