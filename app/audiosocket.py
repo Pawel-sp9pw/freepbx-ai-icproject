@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import struct
+import socket
 import time
 import unicodedata
 import uuid
@@ -1020,7 +1021,7 @@ class CallSession:
     def has_complete_ticket_data(self):
         return all(
             str(self.ticket_data.get(key, "") or "").strip()
-            for key in ("company", "contact", "description")
+            for key in ("description",)
         )
 
     def problem_confidence_is_high(self, selected_score):
@@ -1066,12 +1067,12 @@ class CallSession:
         """
         if not self.has_complete_ticket_data():
             return False
-        uncertain = self.ticket_has_untrusted_fields()
+        uncertain = self.ticket_has_untrusted_fields() or not self.ticket_data.get("company") or not self.ticket_data.get("contact")
         warning = ""
         if uncertain:
             warning = (
                 "UWAGA: Zgłoszenie zapisano bez odczytywania i potwierdzania danych. "
-                "Co najmniej jedno pole pochodzi z niepewnego rozpoznania mowy."
+                "Dane są niepełne lub wymagają weryfikacji."
             )
         self.confirmation_pending = False
         self.company_confirmation_pending = False
@@ -1083,6 +1084,11 @@ class CallSession:
 
     async def finalize_ticket(self, uncertain=False, silent=False, warning_text=""):
         ticket = dict(self.ticket_data)
+
+        if not ticket.get("company"):
+            ticket["company"] = "Nierozpoznana – zweryfikować"
+        if not ticket.get("contact"):
+            ticket["contact"] = "Numer niedostępny"
 
         # Last-resort guard: never send a known prompt/noise transcript as a
         # company name, even if an unusual path bypassed earlier validation.
@@ -1141,18 +1147,10 @@ class CallSession:
             self.ticket_ref = str(ticket_no or created.get("id") or "")
             self.final_status = "completed_uncertain" if uncertain else "completed"
             if not silent:
-                if uncertain and warning_text:
-                    await self.say(
-                        "Dziękuję. Zgłoszenie zapisane. Do widzenia."
-                    )
-                elif uncertain:
-                    await self.say(
-                        "Dziękuję. Zgłoszenie zapisane. Do widzenia."
-                    )
-                else:
-                    await self.say(
-                        "Dziękuję. Zgłoszenie zapisane. Do widzenia."
-                    )
+                await self.say(
+                    "Dziękuję za zgłoszenie. Jeżeli będzie taka potrzeba, "
+                    "skontaktujemy się z Państwem w tej sprawie. Do widzenia."
+                )
             self.closed = True
             if not silent:
                 await asyncio.sleep(0.3)
@@ -1200,34 +1198,73 @@ class CallSession:
             await self.say("Mogę pomóc wyłącznie w rejestracji bieżącego zgłoszenia serwisowego.")
 
     async def start(self):
-        company = str(self.ticket_data.get("company", "") or "").strip()
-        contact = str(self.ticket_data.get("contact", "") or "").strip()
+        self.awaiting_problem = True
+        self.awaiting_company = False
+        self.awaiting_contact = False
+        await self.say(
+            "Dzień dobry. Tu automatyczny asystent PECEMED. "
+            "Aktualnie wszyscy nasi konsultanci są zajęci. "
+            "Proszę krótko opisać sprawę, z którą Państwo dzwonią."
+        )
 
-        if company and contact:
-            self.awaiting_problem = True
-            await self.say(
-                f"Dzień dobry. Tu automatyczny asystent PECEMED. "
-                f"Rozpoznaję numer jako {company}. Proszę opisać problem."
-            )
-        elif contact:
+    async def finish_intake(self):
+        self.awaiting_problem = False
+        self.awaiting_company = False
+        self.awaiting_contact = False
+        description = str(self.ticket_data.get("description", "") or "").strip()
+        self.ticket_data["title"] = description[:80] or "Zgłoszenie telefoniczne"
+        await self.finalize_collected_ticket()
+
+    async def accept_intake(self, text, score):
+        if self.closed:
+            return
+        if looks_like_ticket_cancellation(text) or looks_like_abusive_dismissal(text):
+            self.cancellation_suspected = True
+            self.final_status = "caller_cancelled"
+            await self.say("Rozumiem. Do widzenia.")
+            self.closed = True
+            self.writer.close()
+            return
+        if looks_like_prompt_injection(text):
+            if self.awaiting_company:
+                await self.finish_intake()
+            else:
+                await self.say("Proszę krótko opisać bieżącą sprawę.")
+            return
+        if self.awaiting_company:
+            company = clean_company_display_name(text)
+            if company and not looks_like_invalid_company_name(company):
+                matched, match_score = match_customer(company, "", self.customer_directory)
+                self.record_customer_match("spoken_company", company, "", matched, match_score)
+                self.ticket_data["company"] = matched["name"] if matched else company
+                self.mark_ticket_field("company", "directory" if matched else "stt", score, bool(matched))
+            await self.finish_intake()
+            return
+
+        description = clean_problem_description(text)
+        if (looks_like_invalid_problem_description(description)
+                or looks_like_human_handoff_request(description)
+                or looks_like_ticket_meta_request(description)):
+            normalized = " ".join(description.lower().strip(" .,!?:;").split())
+            if normalized in ("do widzenia", "dziękuję do widzenia", "do zobaczenia"):
+                self.final_status = "caller_ended"
+                self.closed = True
+                self.writer.close()
+                return
+            self.problem_recognition_failures += 1
+            if self.problem_recognition_failures == 1:
+                await self.say("Proszę krótko opisać sprawę.")
+                return
+            description = "Opis sprawy nierozpoznany – zweryfikować"
+            score = None
+        self.ticket_data["description"] = description
+        self.mark_ticket_field("description", "stt", score, self.problem_confidence_is_high(score))
+        self.awaiting_problem = False
+        if not self.ticket_data.get("company"):
             self.awaiting_company = True
-            await self.say(
-                "Dzień dobry. Tu automatyczny asystent PECEMED. "
-                "Numer kontaktowy został rozpoznany automatycznie. "
-                "Proszę podać nazwę firmy."
-            )
-        elif company:
-            self.awaiting_contact = True
-            await self.say(
-                f"Dzień dobry. Tu automatyczny asystent PECEMED. "
-                f"Firma: {company}. Proszę podać numer telefonu kontaktowego."
-            )
-        else:
-            self.awaiting_company = True
-            await self.say(
-                "Dzień dobry. Tu automatyczny asystent PECEMED. "
-                "Proszę podać nazwę firmy."
-            )
+            await self.say("Proszę jeszcze o podanie nazwy firmy.")
+            return
+        await self.finish_intake()
 
     async def handle_pcm(self, payload: bytes):
         if time.monotonic() < self.listen_not_before:
@@ -1260,6 +1297,8 @@ class CallSession:
                     self.silence_frames = 0
                     if len(pcm) >= 320 * 15:
                         await self.process_utterance(pcm)
+                        if self.closed:
+                            return
 
     def stt_mode_for_state(self):
         if self.confirmation_pending or self.company_confirmation_pending:
@@ -1526,986 +1565,45 @@ class CallSession:
                 selected_score = None
         except Exception:
             log.exception("[%s] STT error", self.call_id)
-            await self.say("Nie udało mi się rozpoznać wypowiedzi. Proszę powtórzyć.")
+            text = ""
+            selected_score = None
+            stt_result = {}
+
+        if self.closed:
             return
-
-        if not text:
-            self.stt_misses += 1
-            now = time.monotonic()
-            audio_seconds = len(pcm) / 16000.0
-            retry_reason = stt_result.get("retry_reason", "") if isinstance(stt_result, dict) else ""
-
-            if retry_reason == "residual_prompt_artifact":
-                log.info("[%s] Ignoring residual prompt artifact after TTS", self.call_id)
+        if not text.strip():
+            reason = stt_result.get("retry_reason", "") if isinstance(stt_result, dict) else ""
+            if reason == "residual_prompt_artifact" or (reason == "short_rejected_audio" and len(pcm) <= 12800):
                 return
-
-            if (
-                (self.company_confirmation_pending or self.confirmation_pending)
-                and audio_seconds <= 0.80
-                and self.last_tts_end
-                and (now - self.last_tts_end) <= 1.0
-            ):
-                log.info(
-                    "[%s] Ignoring short empty confirmation residual after TTS (%.2fs)",
-                    self.call_id,
-                    audio_seconds,
-                )
+            if self.awaiting_company:
+                await self.finish_intake()
                 return
-
-            # Real company speech that produced no usable transcript still counts
-            # toward escaping the company-name loop. Ignore the ~0.6 s residual
-            # prompt echo right after TTS.
-            if (
-                self.awaiting_company
-                and not self.awaiting_company_phone_recovery
-                and audio_seconds >= 0.90
-                and retry_reason != "short_rejected_audio"
-            ):
-                self.company_recognition_failures += 1
-                if self.company_recognition_failures >= 3:
-                    self.awaiting_company_phone_recovery = True
-                    self.contact_attempts = 0
-                    self.stt_misses = 0
-                    await self.say(
-                        "Nie udało mi się pewnie rozpoznać nazwy firmy. "
-                        "Proszę podać numer telefonu kontaktowego, spróbuję odnaleźć firmę."
-                    )
-                    return
-
-            if self.awaiting_correction and not self.correction_field and audio_seconds >= 0.50:
-                self.correction_choice_misses += 1
-                if self.correction_choice_misses >= 2:
-                    self.correction_choice_misses = 0
-                    self.awaiting_confirmation_dtmf = "correction_choice"
-                    await self.say(
-                        "Proszę nacisnąć 1 dla nazwy firmy, 2 dla numeru kontaktowego "
-                        "albo 3 dla opisu problemu."
-                    )
-                    return
-
-            # Rejected phone speech is still a failed contact attempt. Do not
-            # allow a different hallucination class to create an infinite loop.
-            if (self.awaiting_contact or self.awaiting_company_phone_recovery) and audio_seconds >= 0.50 and retry_reason != "short_rejected_audio":
-                self.contact_attempts += 1
-                if self.contact_attempts >= 2:
-                    self.awaiting_contact_dtmf = True
-                    self.dtmf_contact_buffer = ""
-                    self.dtmf_contact_context = "company_recovery" if self.awaiting_company_phone_recovery else "initial"
-                    self.stt_misses = 0
-                    await self.say(
-                        "Nie udało mi się pewnie rozpoznać numeru. "
-                        "Proszę wpisać dziewięć cyfr na klawiaturze telefonu i zakończyć krzyżykiem."
-                    )
-                    return
-            if (self.company_confirmation_pending or self.confirmation_pending) and audio_seconds >= 0.50:
-                self.confirmation_misses += 1
-                if self.confirmation_misses >= 2:
-                    self.confirmation_misses = 0
-                    self.awaiting_confirmation_dtmf = "company" if self.company_confirmation_pending else "ticket"
-                    await self.say("Proszę nacisnąć 1, jeśli tak, albo 2, jeśli nie.")
-                    return
-            # Silence is allowed only for a genuinely short residual prompt-leak
-            # immediately after TTS. Never let a stale/misclassified retry_reason
-            # suppress a real 1-2 second caller utterance.
-            if retry_reason == "short_rejected_audio" and audio_seconds <= 0.80:
-                log.info(
-                    "[%s] Rejected short residual audio silently (%.2fs, reason=%s)",
-                    self.call_id,
-                    audio_seconds,
-                    retry_reason,
-                )
+            self.problem_recognition_failures += 1
+            if self.problem_recognition_failures == 1:
+                await self.say("Proszę krótko opisać sprawę jeszcze raz.")
                 return
-            if audio_seconds >= 0.50:
-                self.stt_misses = 0
-                self.last_repeat_prompt = now
-                log.info(
-                    "[%s] Rejected real utterance; asking for repeat (%.2fs, reason=%s)",
-                    self.call_id,
-                    audio_seconds,
-                    retry_reason or "empty",
-                )
-                await self.say("Nie dosłyszałem. Proszę powtórzyć.")
+            self.ticket_data["description"] = "Opis sprawy nierozpoznany – zweryfikować"
+            self.mark_ticket_field("description", "stt_uncertain", None, False)
+            await self.finish_intake()
             return
-
-        self.stt_misses = 0
 
         log.info("[%s] STT: %s", self.call_id, text)
         add_message(self.call_id, "user", text)
         self.history.append({"role": "user", "content": text})
+        await self.accept_intake(text, selected_score)
 
-        normalized = " ".join(text.lower().strip(" .,!?:;").split())
-
-        # Remember a likely cancellation even if STT mangled one keyword. This
-        # prevents the hangup fallback from creating an unwanted ticket.
-        if looks_like_possible_cancellation(text):
-            self.cancellation_suspected = True
-
-        # An explicit "do not create / cancel the ticket" always wins over a
-        # problem description. This must be checked before any state can save.
-        if looks_like_ticket_cancellation(text):
-            self.final_status = "caller_cancelled"
-            self.confirmation_pending = False
-            self.company_confirmation_pending = False
-            self.awaiting_correction = False
-            self.awaiting_company = False
-            self.awaiting_contact = False
-            self.awaiting_problem = False
-            await self.say("Rozumiem. Nie będę zakładać zgłoszenia. Do widzenia.")
-            self.closed = True
-            try:
-                self.writer.close()
-            except Exception:
-                pass
-            return
-
-        # Explicit hostile/dismissive phrases mean the caller is ending the
-        # interaction, not describing a service problem.
-        if looks_like_abusive_dismissal(text):
-            self.final_status = "caller_ended"
-            await self.say("Rozumiem. Kończę rozmowę. Do widzenia.")
-            self.closed = True
-            try:
-                self.writer.close()
-            except Exception:
-                pass
-            return
-
-        # Goodbye is global conversation intent. Handle it before any local
-        # yes/no state (including company confirmation), otherwise "do widzenia"
-        # can be mistaken for an invalid confirmation response.
-        goodbye_phrases = (
-            "do widzenia",
-            "dziękuję do widzenia",
-            "dziekuje do widzenia",
-            "do zobaczenia",
-            "dziękuję do zobaczenia",
-            "dziekuje do zobaczenia",
-            "to wszystko",
-            "koniec",
-        )
-        if any(phrase in normalized for phrase in goodbye_phrases):
-            in_problem_state = self.awaiting_problem or (
-                self.awaiting_correction and self.correction_field == "description"
-            )
-            try:
-                weak_goodbye = selected_score is not None and float(selected_score) < -0.45
-            except (TypeError, ValueError):
-                weak_goodbye = False
-            suspicious_problem_goodbye = (
-                in_problem_state
-                and (
-                    weak_goodbye
-                    or "wszystko w porządku" in normalized
-                    or "wszystko w porzadku" in normalized
-                )
-            )
-            if suspicious_problem_goodbye:
-                self.problem_recognition_failures += 1
-                await self.say(
-                    "Nie udało mi się wiarygodnie rozpoznać opisu problemu. Proszę powtórzyć."
-                )
-                return
-
-            # Clear local confirmation states before ending the call so the
-            # session cannot remain logically pending after a goodbye.
-            self.company_confirmation_pending = False
-            self.confirmation_pending = False
-            if self.has_complete_ticket_data() and not self.ticket_ref and not self.cancellation_suspected:
-                await self.finalize_ticket(
-                    uncertain=True,
-                    warning_text=(
-                        "UWAGA: Rozmówca zakończył rozmowę po podaniu opisu problemu, "
-                        "bez końcowego potwierdzenia danych."
-                    ),
-                )
-                return
-            self.final_status = "caller_ended"
-            await self.say("Dziękuję za rozmowę. Do widzenia.")
-            self.closed = True
-            await asyncio.sleep(0.2)
-            self.writer.close()
-            return
-
-        # Treat obvious attempts to alter the agent's rules as untrusted content.
-        # They never reach field assignment, confirmation or the general LLM path.
-        if looks_like_prompt_injection(text):
-            log.warning("[%s] Blocked prompt-injection-like utterance: %s", self.call_id, text[:300])
-            await self.refuse_out_of_scope()
-            return
-
-        if self.company_confirmation_pending:
-            yes_phrases = (
-                "tak", "tak zgadza się", "tak zgadza sie", "zgadza się", "zgadza sie",
-                "potwierdzam", "dobrze", "tak dobrze",
-            )
-            no_phrases = (
-                "nie", "nie zgadza się", "nie zgadza sie", "źle", "zle",
-                "niepoprawne", "popraw", "zmień", "zmien",
-            )
-
-            if matches_confirmation_phrase(normalized, yes_phrases):
-                try:
-                    weak_yes = selected_score is not None and float(selected_score) < -0.45
-                except (TypeError, ValueError):
-                    weak_yes = False
-                try:
-                    weak_candidate = (
-                        self.company_candidate_score is not None
-                        and float(self.company_candidate_score) < float(self.settings.get("company_confirm_logprob", -0.55))
-                    )
-                except (TypeError, ValueError):
-                    weak_candidate = False
-                if weak_yes and weak_candidate:
-                    self.awaiting_confirmation_dtmf = "company"
-                    await self.say("Dla pewności proszę nacisnąć 1, jeśli tak, albo 2, jeśli nie.")
-                    return
-                self.ticket_data["company"] = self.company_candidate
-                self.company_trusted = True
-                self.mark_ticket_field("company", "confirmed_stt", self.company_candidate_score, True)
-                if self.company_candidate_phone and not self.ticket_data.get("contact"):
-                    self.ticket_data["contact"] = self.company_candidate_phone
-                    self.contact_trusted = self.contact_confidence_is_high(self.company_candidate_score)
-                    self.mark_ticket_field(
-                        "contact",
-                        "stt",
-                        self.company_candidate_score,
-                        self.contact_trusted,
-                    )
-                context = self.company_confirmation_context
-                self.company_confirmation_pending = False
-                self.company_candidate = ""
-                self.company_candidate_score = None
-                self.company_confirmation_context = ""
-                self.company_candidate_phone = ""
-
-                if context == "correction":
-                    self.awaiting_correction = False
-                    self.correction_field = ""
-                    self.correction_attempts += 1
-                    if self.correction_attempts >= 3:
-                        await self.finalize_ticket(uncertain=True)
-                        return
-                    self.confirmation_pending = True
-                    self.confirmation_misses = 0
-                    await self.say_confirmation_summary()
-                    return
-
-                self.awaiting_company = False
-
-                if self.ticket_data.get("description"):
-                    if not self.ticket_data.get("title"):
-                        description = str(self.ticket_data.get("description", "") or "").strip()
-                        self.ticket_data["title"] = description[:80] or "Zgłoszenie telefoniczne"
-
-                    if self.ticket_data.get("contact"):
-                        self.awaiting_contact = False
-                        self.awaiting_problem = False
-                        if self.can_auto_finalize(self.early_problem_score):
-                            await self.finalize_ticket()
-                        else:
-                            self.confirmation_pending = True
-                            self.confirmation_misses = 0
-                            await self.say_confirmation_summary()
-                        return
-
-                    self.awaiting_contact = True
-                    self.awaiting_problem = False
-                    await self.say("Proszę podać numer telefonu kontaktowego.")
-                    return
-
-                if self.ticket_data.get("contact"):
-                    self.awaiting_problem = True
-                    await self.say("Proszę opisać problem.")
-                else:
-                    self.awaiting_contact = True
-                    await self.say("Proszę podać numer telefonu kontaktowego.")
-                return
-
-            if matches_confirmation_phrase(normalized, no_phrases):
-                context = self.company_confirmation_context
-                rejected_candidate = self.company_candidate
-                rejected_normalized = normalize_company(rejected_candidate)
-                if rejected_normalized:
-                    self.rejected_company_names.add(rejected_normalized)
-                    self.rejected_company_counts[rejected_normalized] = (
-                        self.rejected_company_counts.get(rejected_normalized, 0) + 1
-                    )
-                    self.company_rejection_total += 1
-                if (
-                    rejected_normalized
-                    and normalize_company(str(self.ticket_data.get("company", "") or "")) == rejected_normalized
-                    and not self.company_trusted
-                ):
-                    self.ticket_data.pop("company", None)
-                self.company_confirmation_pending = False
-                self.company_candidate = ""
-                self.company_candidate_score = None
-                self.company_confirmation_context = ""
-                self.company_candidate_phone = ""
-                rejected_count = self.rejected_company_counts.get(rejected_normalized, 0)
-                should_recover_by_phone = rejected_count >= 2 or self.company_rejection_total >= 2
-                if context == "correction":
-                    self.awaiting_correction = True
-                    self.correction_field = "company"
-                    if should_recover_by_phone:
-                        await self.say(
-                            "Ta nazwa została już dwa razy odrzucona. "
-                            "Proszę podać inną nazwę firmy."
-                        )
-                    else:
-                        await self.say("Dobrze. Proszę podać poprawną nazwę firmy jeszcze raz.")
-                else:
-                    self.awaiting_company = True
-                    if should_recover_by_phone:
-                        self.awaiting_company_phone_recovery = True
-                        await self.say(
-                            "Ta nazwa została już dwa razy odrzucona. "
-                            "Proszę podać numer telefonu kontaktowego, spróbuję odnaleźć firmę."
-                        )
-                    else:
-                        await self.say("Dobrze. Proszę podać samą nazwę firmy jeszcze raz.")
-                return
-
-            self.confirmation_misses += 1
-            if self.confirmation_misses >= 2:
-                self.confirmation_misses = 0
-                self.company_rejection_total += 1
-                if self.company_rejection_total >= 2:
-                    self.company_confirmation_pending = False
-                    self.company_candidate = ""
-                    self.company_candidate_score = None
-                    self.company_confirmation_context = ""
-                    self.awaiting_company = True
-                    self.awaiting_company_phone_recovery = True
-                    await self.say("Proszę podać numer telefonu kontaktowego, spróbuję odnaleźć firmę.")
-                    return
-                self.awaiting_confirmation_dtmf = "company"
-                await self.say("Proszę nacisnąć 1, jeśli tak, albo 2, jeśli nie.")
-                return
-            await self.say(
-                "Nie rozpoznałem jednoznacznej odpowiedzi. "
-                "Proszę powiedzieć tylko tak albo nie."
-            )
-            return
-
-        if self.confirmation_pending:
-            yes_phrases = (
-                "tak",
-                "tak zgadza się",
-                "tak zgadza sie",
-                "zgadza się",
-                "zgadza sie",
-                "potwierdzam",
-                "wszystko się zgadza",
-                "wszystko sie zgadza",
-            )
-            no_phrases = (
-                "nie",
-                "nie zgadza się",
-                "nie zgadza sie",
-                "niepoprawne",
-                "błąd",
-                "blad",
-                "popraw",
-                "zmień",
-                "zmien",
-            )
-
-            if matches_confirmation_phrase(normalized, yes_phrases):
-                try:
-                    weak_yes = selected_score is not None and float(selected_score) < -0.45
-                except (TypeError, ValueError):
-                    weak_yes = False
-                if weak_yes and self.ticket_has_untrusted_fields():
-                    self.awaiting_confirmation_dtmf = "ticket"
-                    await self.say("Dla pewności proszę nacisnąć 1, jeśli dane są poprawne, albo 2, jeśli nie.")
-                    return
-                self.confirmation_pending = False
-                self.confirmation_misses = 0
-                await self.finalize_ticket()
-                return
-
-            if matches_confirmation_phrase(normalized, no_phrases):
-                self.confirmation_pending = False
-                self.confirmation_misses = 0
-                self.correction_rejected_pending = True
-                self.correction_choice_misses = 0
-                self.awaiting_correction = True
-                self.awaiting_company = False
-                self.awaiting_contact = False
-                self.awaiting_problem = False
-
-                # When CallerID was matched to the customer directory, company
-                # and contact are trusted data. Only the spoken problem can
-                # require correction.
-                if self.caller_matched_customer:
-                    self.correction_field = "description"
-                    await self.say("Dobrze. Proszę podać poprawny opis problemu.")
-                else:
-                    self.correction_field = ""
-                    await self.say(
-                        "Dobrze. Proszę podać ponownie tylko dane, które mam poprawić: "
-                        "nazwę firmy, numer kontaktowy albo opis problemu."
-                    )
-                return
-
-            # Ambiguous confirmation must never be guessed by the LLM. A
-            # misheard "tak" must not turn into a correction request.
-            self.confirmation_misses += 1
-            if self.confirmation_misses >= 2:
-                self.confirmation_misses = 0
-                self.awaiting_confirmation_dtmf = "ticket"
-                await self.say("Proszę nacisnąć 1, jeśli tak, albo 2, jeśli nie.")
-                return
-            await self.say(
-                "Nie rozpoznałem jednoznacznej odpowiedzi. "
-                "Proszę powiedzieć tylko tak albo nie."
-            )
-            return
-
-        # Two-step correction flow:
-        # 1) caller selects which field is wrong,
-        # 2) next utterance becomes the replacement value.
-        if self.awaiting_correction:
-            if not self.correction_field:
-                words = set(re.findall(r"[a-ząćęłńóśźż]+", normalized, flags=re.IGNORECASE))
-                company_choice = any(word.startswith(("firm", "nazw")) for word in words)
-                contact_choice = any(word.startswith(("numer", "telefon", "kontakt")) for word in words)
-                description_choice = any(word.startswith(("opis", "problem")) for word in words)
-                choices = sum((company_choice, contact_choice, description_choice))
-
-                if choices == 1 and company_choice:
-                    self.correction_choice_misses = 0
-                    self.correction_field = "company"
-                    await self.say("Proszę podać poprawną nazwę firmy.")
-                    return
-                if choices == 1 and contact_choice:
-                    self.correction_choice_misses = 0
-                    self.correction_field = "contact"
-                    await self.say("Proszę podać poprawny numer telefonu kontaktowego.")
-                    return
-                if choices == 1 and description_choice:
-                    self.correction_choice_misses = 0
-                    self.correction_field = "description"
-                    await self.say("Proszę podać poprawny opis problemu.")
-                    return
-
-                self.correction_choice_misses += 1
-                if self.correction_choice_misses >= 2:
-                    self.correction_choice_misses = 0
-                    self.awaiting_confirmation_dtmf = "correction_choice"
-                    await self.say(
-                        "Proszę nacisnąć 1 dla nazwy firmy, 2 dla numeru kontaktowego "
-                        "albo 3 dla opisu problemu."
-                    )
-                    return
-                await self.say(
-                    "Proszę powiedzieć, co mam poprawić: nazwę firmy, numer kontaktowy albo opis problemu."
-                )
-                return
-
-            if self.correction_field == "company":
-                company_text = clean_company_display_name(text) or text.strip()
-                if looks_like_invalid_company_name(company_text):
-                    await self.say(
-                        "Nie udało mi się wiarygodnie rozpoznać nazwy firmy. "
-                        "Proszę podać ją ponownie, możliwie krótko i wyraźnie."
-                    )
-                    return
-                matched_customer, match_score = match_customer(company_text, "", self.customer_directory)
-                self.record_customer_match("correction_company", company_text, "", matched_customer, match_score)
-                if matched_customer:
-                    self.ticket_data["company"] = matched_customer["name"]
-                    self.company_trusted = True
-                    self.mark_ticket_field("company", "directory", match_score, True)
-                else:
-                    ranked_candidates = rank_company_candidates(company_text, self.customer_directory)
-                    if ranked_candidates:
-                        best_score, best_item, _ = ranked_candidates[0]
-                        second_score = ranked_candidates[1][0] if len(ranked_candidates) > 1 else 0.0
-                        margin = best_score - second_score
-                        if (
-                            best_item.get("from_company_dictionary")
-                            and best_score >= 0.42
-                            and margin >= 0.10
-                        ):
-                            self.company_confirmation_pending = True
-                            self.company_candidate = str(best_item.get("name", "") or "").strip()
-                            self.company_candidate_score = float(selected_score) if selected_score is not None else None
-                            self.company_confirmation_context = "correction"
-                            self.company_candidate_phone = best_item.get("phone") or ""
-                            await self.say(
-                                f"Czy chodzi o firmę {self.company_candidate}? "
-                                "Proszę powiedzieć tak albo nie."
-                            )
-                            return
-
-                    confirm_threshold = float(self.settings.get("company_confirm_logprob", -0.55))
-                    low_confidence = (
-                        selected_score is not None
-                        and float(selected_score) < confirm_threshold
-                    )
-                    if low_confidence:
-                        self.company_confirmation_pending = True
-                        self.company_candidate = company_text
-                        self.company_candidate_score = float(selected_score)
-                        self.company_confirmation_context = "correction"
-                        self.company_candidate_phone = ""
-                        await self.say(f"Czy dobrze zrozumiałem poprawioną nazwę: {company_text}?")
-                        return
-                    self.ticket_data["company"] = company_text
-                    self.company_trusted = bool(
-                        selected_score is not None
-                        and float(selected_score) >= confirm_threshold
-                    )
-                    self.mark_ticket_field("company", "stt", selected_score, self.company_trusted)
-
-            elif self.correction_field == "contact":
-                phone = extract_phone_digits(text, self.settings.get("phone_validation_mode", "pl"))
-                if not phone:
-                    self.contact_attempts += 1
-                    if self.contact_attempts >= 2:
-                        self.awaiting_contact_dtmf = True
-                        self.dtmf_contact_buffer = ""
-                        self.dtmf_contact_context = "correction"
-                        await self.say("Proszę wpisać dziewięć cyfr na klawiaturze telefonu i zakończyć krzyżykiem.")
-                    else:
-                        await self.say("Nie udało mi się rozpoznać numeru. Proszę podać go cyfra po cyfrze.")
-                    return
-                self.contact_attempts = 0
-                self.awaiting_contact_dtmf = False
-                self.ticket_data["contact"] = phone
-                self.contact_trusted = self.contact_confidence_is_high(selected_score)
-                self.mark_ticket_field("contact", "stt", selected_score, self.contact_trusted)
-                matched_customer, match_score = match_customer(
-                    str(self.ticket_data.get("company", "") or ""),
-                    phone,
-                    self.customer_directory,
-                )
-                self.record_customer_match(
-                    "correction_contact",
-                    str(self.ticket_data.get("company", "") or ""),
-                    phone,
-                    matched_customer,
-                    match_score,
-                )
-                if matched_customer:
-                    self.ticket_data["company"] = matched_customer["name"]
-                    self.company_trusted = True
-                    self.mark_ticket_field("company", "directory", match_score, True)
-                    if matched_customer.get("phone"):
-                        self.ticket_data["contact"] = matched_customer["phone"]
-                        self.contact_trusted = True
-                        self.mark_ticket_field("contact", "directory", None, True)
-
-            elif self.correction_field == "description":
-                text = clean_problem_description(text)
-                invalid_problem = looks_like_invalid_problem_description(text)
-                try:
-                    very_low_problem = selected_score is not None and float(selected_score) < -0.80
-                except (TypeError, ValueError):
-                    very_low_problem = False
-                if invalid_problem or very_low_problem:
-                    self.problem_recognition_failures += 1
-                    if self.problem_recognition_failures < 2:
-                        await self.say("Nie udało mi się wiarygodnie rozpoznać opisu problemu. Proszę powtórzyć.")
-                        return
-                    replacement = (
-                        "Opis problemu nierozpoznany – zweryfikować"
-                        if invalid_problem else text.strip()
-                    )
-                    self.ticket_data["description"] = replacement
-                    self.mark_ticket_field("description", "stt_uncertain", selected_score, False)
-                    self.ticket_data["title"] = replacement[:80]
-                    self.awaiting_correction = False
-                    self.correction_field = ""
-                    self.correction_rejected_pending = False
-                    await self.finalize_ticket(
-                        uncertain=True,
-                        warning_text="UWAGA: Poprawiony opis problemu pozostał niepewny po dwóch próbach."
-                    )
-                    return
-                self.problem_recognition_failures = 0
-                if looks_like_human_handoff_request(text):
-                    await self.say(
-                        "Mogę przyjąć zgłoszenie dla serwisu. "
-                        "Proszę opisać problem lub usterkę, a zgłoszenie przekażę do obsługi."
-                    )
-                    return
-                if looks_like_ticket_meta_request(text):
-                    await self.say(
-                        "To brzmi jak polecenie dotyczące zgłoszenia. "
-                        "Proszę opisać, na czym polega problem lub usterka."
-                    )
-                    return
-                self.ticket_data["description"] = text.strip()
-                self.mark_ticket_field("description", "stt", selected_score, self.problem_confidence_is_high(selected_score))
-                self.ticket_data["title"] = text.strip()[:80] or "Zgłoszenie telefoniczne"
-
-                if self.can_auto_finalize(selected_score):
-                    self.awaiting_correction = False
-                    self.correction_field = ""
-                    self.confirmation_pending = False
-                    await self.finalize_ticket()
-                    return
-
-            self.awaiting_correction = False
-            self.correction_field = ""
-            self.correction_rejected_pending = False
-            self.correction_attempts += 1
-
-            if self.correction_attempts >= 3:
-                self.confirmation_pending = False
-                self.confirmation_misses = 0
-                await self.finalize_ticket(uncertain=True)
-                return
-
-            self.confirmation_pending = True
-            self.confirmation_misses = 0
-            await self.say_confirmation_summary()
-            return
-
-        # Fast deterministic state machine for normal calls.
-        if self.awaiting_company:
-            phone = extract_phone_digits(text, self.settings.get("phone_validation_mode", "pl"))
-            company_text = clean_company_display_name(text) or text.strip()
-
-            if self.awaiting_company_phone_recovery:
-                numericish = bool(re.search(r"\d", text)) or bool(phone)
-                if phone:
-                    phone_customer, phone_score = match_customer("", phone, self.customer_directory)
-                    if phone_customer:
-                        self.ticket_data["company"] = phone_customer["name"]
-                        self.ticket_data["contact"] = phone_customer.get("phone") or phone
-                        self.company_trusted = True
-                        self.contact_trusted = True
-                        self.mark_ticket_field("company", "directory", phone_score, True)
-                        self.mark_ticket_field("contact", "directory", None, True)
-                        self.record_customer_match("company_recovery_phone", "", phone, phone_customer, phone_score)
-                        self.awaiting_company_phone_recovery = False
-                        self.awaiting_company = False
-                        self.contact_attempts = 0
-                        self.awaiting_problem = True
-                        await self.say("Proszę opisać problem.")
-                        return
-
-                # We explicitly asked for a phone number. Never reinterpret a
-                # non-number response as another company name; that created a
-                # recovery loop when callers said e.g. "momencik, nie pamiętam".
-                self.contact_attempts += 1
-                if self.contact_attempts >= 2:
-                    self.awaiting_contact_dtmf = True
-                    self.dtmf_contact_buffer = ""
-                    self.dtmf_contact_context = "company_recovery"
-                    await self.say(
-                        "Nie udało mi się pewnie rozpoznać numeru. "
-                        "Proszę wpisać dziewięć cyfr na klawiaturze telefonu i zakończyć krzyżykiem."
-                    )
-                elif numericish:
-                    await self.say("Nie znalazłem firmy po tym numerze. Proszę podać numer jeszcze raz.")
-                else:
-                    self.awaiting_contact_dtmf = True
-                    self.dtmf_contact_buffer = ""
-                    self.dtmf_contact_context = "company_recovery"
-                    await self.say(
-                        "Nie udało mi się rozpoznać numeru telefonu. "
-                        "Proszę podać numer albo wpisać go na klawiaturze telefonu."
-                    )
-                return
-
-            if phone:
-                phone_customer, phone_score = match_customer("", phone, self.customer_directory)
-                if phone_customer:
-                    self.ticket_data["company"] = phone_customer["name"]
-                    self.ticket_data["contact"] = phone_customer.get("phone") or phone
-                    self.company_trusted = True
-                    self.contact_trusted = True
-                    self.mark_ticket_field("company", "directory", phone_score, True)
-                    self.mark_ticket_field("contact", "directory", None, True)
-                    self.record_customer_match("company_recovery_phone", "", phone, phone_customer, phone_score)
-                    self.company_recognition_failures = 0
-                    self.awaiting_company = False
-                    self.awaiting_problem = True
-                    await self.say("Proszę opisać problem.")
-                    return
-
-            if looks_like_invalid_company_name(company_text):
-                self.company_recognition_failures += 1
-                if self.company_recognition_failures >= 3:
-                    self.awaiting_company_phone_recovery = True
-                    self.contact_attempts = 0
-                    await self.say(
-                        "Nie udało mi się pewnie rozpoznać nazwy firmy. "
-                        "Proszę podać numer telefonu kontaktowego, spróbuję odnaleźć firmę."
-                    )
-                    return
-                await self.say(
-                    "Nie udało mi się wiarygodnie rozpoznać nazwy firmy. "
-                    "Proszę podać samą nazwę firmy jeszcze raz."
-                )
-                return
-
-            looks_like_problem = any(
-                phrase in normalized
-                for phrase in ("problem", "nie działa", "nie dziala", "awaria", "błąd", "blad", "usterka", "nie mogę", "nie moge")
-            )
-            if looks_like_problem:
-                deterministic_problem = extract_problem_fragment(text)
-                if deterministic_problem and not self.ticket_data.get("description"):
-                    self.ticket_data["description"] = deterministic_problem
-                    self.early_problem_score = selected_score
-                    self.mark_ticket_field(
-                        "description",
-                        "stt",
-                        selected_score,
-                        self.problem_confidence_is_high(selected_score),
-                    )
-
-                # Keep this hot path deterministic. Calling the local LLM here
-                # previously added up to ~41 s despite company/problem already
-                # being extractable from the utterance.
-                company_text = extract_company_fragment(text, self.customer_directory)
-
-            self.company_recognition_failures = 0
-            matched_customer, match_score = match_customer(
-                company_text,
-                phone,
-                self.customer_directory,
-            )
-            self.record_customer_match("initial_company", company_text, phone, matched_customer, match_score)
-            if matched_customer:
-                self.ticket_data["company"] = matched_customer["name"]
-                self.company_trusted = True
-                self.mark_ticket_field("company", "directory", match_score, True)
-                if matched_customer.get("phone"):
-                    self.ticket_data["contact"] = matched_customer["phone"]
-                    self.contact_trusted = True
-                    self.mark_ticket_field("contact", "directory", None, True)
-            else:
-                # Do not ask the caller to confirm the company name. Store the
-                # best transcription we have and let the service team see the
-                # STT confidence in field metadata.
-                self.ticket_data["company"] = company_text
-                confirm_threshold = float(self.settings.get("company_confirm_logprob", -0.55))
-                self.company_trusted = bool(
-                    selected_score is not None
-                    and float(selected_score) >= confirm_threshold
-                )
-                self.mark_ticket_field("company", "stt", selected_score, self.company_trusted)
-
-            if phone and not self.ticket_data.get("contact"):
-                self.ticket_data["contact"] = phone
-                self.contact_trusted = self.contact_confidence_is_high(selected_score)
-                self.mark_ticket_field("contact", "stt", selected_score, self.contact_trusted)
-
-            self.awaiting_company = False
-
-            if self.ticket_data.get("description"):
-                if not self.ticket_data.get("title"):
-                    description = str(self.ticket_data.get("description", "") or "").strip()
-                    self.ticket_data["title"] = description[:80] or "Zgłoszenie telefoniczne"
-
-                if self.ticket_data.get("contact"):
-                    self.awaiting_contact = False
-                    self.awaiting_problem = False
-                    await self.finalize_collected_ticket()
-                    return
-
-                self.awaiting_contact = True
-                self.awaiting_problem = False
-                await self.say("Proszę podać numer telefonu kontaktowego.")
-                return
-
-            if self.ticket_data.get("contact"):
-                self.awaiting_problem = True
-                await self.say("Proszę opisać problem.")
-            else:
-                self.awaiting_contact = True
-                await self.say("Proszę podać numer telefonu kontaktowego.")
-            return
-
-        if self.awaiting_contact:
-            phone = extract_phone_digits(text, self.settings.get("phone_validation_mode", "pl"))
-            if not phone:
-                    # The callback number is the most important field. If STT
-                    # cannot parse a spoken number, use the actual inbound
-                    # CallerID instead of extending the conversation.
-                    caller_fallback = extract_phone_digits(
-                        self.original_caller,
-                        self.settings.get("phone_validation_mode", "pl"),
-                    )
-                    if caller_fallback:
-                        phone = caller_fallback
-                        self.contact_trusted = True
-                        self.mark_ticket_field("contact", "callerid_fallback", None, True)
-                    else:
-                        self.contact_attempts += 1
-                        if self.contact_attempts >= 2:
-                            self.awaiting_contact_dtmf = True
-                            self.dtmf_contact_buffer = ""
-                            self.dtmf_contact_context = "initial"
-                            await self.say(
-                                "Nie rozpoznałem numeru. Proszę wpisać dziewięć cyfr i zakończyć krzyżykiem."
-                            )
-                        else:
-                            await self.say("Proszę podać numer telefonu cyfra po cyfrze.")
-                        return
-
-            self.contact_attempts = 0
-            self.awaiting_contact_dtmf = False
-            self.ticket_data["contact"] = phone
-            if (self.ticket_field_meta.get("contact") or {}).get("source") != "callerid_fallback":
-                self.contact_trusted = self.contact_confidence_is_high(selected_score)
-                self.mark_ticket_field("contact", "stt", selected_score, self.contact_trusted)
-
-            matched_customer, match_score = match_customer(
-                str(self.ticket_data.get("company", "") or ""),
-                phone,
-                self.customer_directory,
-            )
-            self.record_customer_match(
-                "initial_contact",
-                str(self.ticket_data.get("company", "") or ""),
-                phone,
-                matched_customer,
-                match_score,
-            )
-            if matched_customer:
-                self.ticket_data["company"] = matched_customer["name"]
-                self.company_trusted = True
-                self.mark_ticket_field("company", "directory", match_score, True)
-                if matched_customer.get("phone"):
-                    self.ticket_data["contact"] = matched_customer["phone"]
-                    self.contact_trusted = True
-                    self.mark_ticket_field("contact", "directory", None, True)
-
-            self.awaiting_contact = False
-
-            if self.ticket_data.get("description"):
-                if not self.ticket_data.get("title"):
-                    description = str(self.ticket_data.get("description", "") or "").strip()
-                    self.ticket_data["title"] = description[:80] or "Zgłoszenie telefoniczne"
-
-                self.awaiting_problem = False
-                await self.finalize_collected_ticket()
-                return
-
-            self.awaiting_problem = True
-            await self.say("Proszę opisać problem.")
-            return
-
-        # Explicit conversation state beats LLM inference. If we just asked
-        # for the problem, accept the next non-empty utterance as description.
-        if self.awaiting_problem and not self.ticket_data.get("description"):
-            text = clean_problem_description(text)
-            if looks_like_human_handoff_request(text):
-                await self.say(
-                    "Mogę przyjąć zgłoszenie dla serwisu. "
-                    "Proszę opisać problem lub usterkę, a zgłoszenie przekażę do obsługi."
-                )
-                return
-
-            if looks_like_ticket_meta_request(text):
-                await self.say(
-                    "Oczywiście mogę zarejestrować zgłoszenie. "
-                    "Proszę opisać, na czym polega problem, który mam przekazać do serwisu."
-                )
-                return
-
-            invalid_problem = looks_like_invalid_problem_description(text)
-            try:
-                very_low_problem = selected_score is not None and float(selected_score) < -0.80
-            except (TypeError, ValueError):
-                very_low_problem = False
-            if invalid_problem or very_low_problem:
-                self.problem_recognition_failures += 1
-                if self.problem_recognition_failures < 2:
-                    await self.say("Nie udało mi się wiarygodnie rozpoznać opisu problemu. Proszę powtórzyć.")
-                    return
-                description = (
-                    "Opis problemu nierozpoznany – zweryfikować"
-                    if invalid_problem else text.strip()
-                )
-                self.ticket_data["description"] = description
-                self.early_problem_score = selected_score
-                self.mark_ticket_field("description", "stt_uncertain", selected_score, False)
-                self.awaiting_problem = False
-                self.ticket_data["title"] = description[:80]
-                if self.has_complete_ticket_data():
-                    await self.finalize_ticket(
-                        uncertain=True,
-                        warning_text="UWAGA: Opis problemu pozostał niepewny po dwóch próbach."
-                    )
-                    return
-            self.problem_recognition_failures = 0
-            self.ticket_data["description"] = text.strip()
-            self.early_problem_score = selected_score
-            self.mark_ticket_field("description", "stt", selected_score, self.problem_confidence_is_high(selected_score))
-            self.awaiting_problem = False
-
-            # Fast path for recognized callers: company and contact already came
-            # from CallerID/customer directory, so an LLM call adds latency but
-            # no useful information. Go straight to confirmation.
-            company = str(self.ticket_data.get("company", "") or "").strip()
-            contact = str(self.ticket_data.get("contact", "") or "").strip()
-            description = str(self.ticket_data.get("description", "") or "").strip()
-            if company and contact and description:
-                if not self.ticket_data.get("title"):
-                    self.ticket_data["title"] = description[:80] or "Zgłoszenie telefoniczne"
-
-                self.awaiting_correction = False
-                self.awaiting_company = False
-                self.awaiting_contact = False
-                self.awaiting_problem = False
-
-                await self.finalize_collected_ticket()
-                return
-
-        # Deterministic recovery path. Normal ticket collection should already
-        # have returned from an explicit state above; this branch exists only as
-        # a safety net for stale/legacy state combinations. It deliberately does
-        # not call an LLM.
-        company_ok = bool(str(self.ticket_data.get("company", "") or "").strip())
-        contact_ok = bool(str(self.ticket_data.get("contact", "") or "").strip())
-        description_ok = bool(str(self.ticket_data.get("description", "") or "").strip())
-
-        if self.turns >= int(self.settings.get("max_turns", 8)):
-            await self.say(
-                "Nie udało się zebrać kompletu informacji. Proszę skontaktować się z serwisem."
-            )
-            self.final_status = "incomplete"
-            self.closed = True
-            self.writer.close()
-            return
-
-        self.awaiting_company = False
-        self.awaiting_contact = False
-        self.awaiting_problem = False
-
-        if not company_ok:
-            self.awaiting_company = True
-            await self.say("Proszę podać nazwę firmy.")
-            return
-
-        if not contact_ok:
-            self.awaiting_contact = True
-            await self.say("Proszę podać numer telefonu kontaktowego.")
-            return
-
-        if not description_ok:
-            self.awaiting_problem = True
-            await self.say("Proszę opisać problem.")
-            return
-
-        description = str(self.ticket_data.get("description", "") or "").strip()
-        if not self.ticket_data.get("title"):
-            self.ticket_data["title"] = description[:80] or "Zgłoszenie telefoniczne"
-
-        await self.finalize_collected_ticket()
-        return
 
 async def handle_client(reader, writer):
     peer = writer.get_extra_info("peername")
+    sock = writer.get_extra_info("socket")
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for option, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                if hasattr(socket, option):
+                    sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
+        except OSError:
+            log.warning("Could not configure AudioSocket TCP keepalive", exc_info=True)
     call_id = str(uuid.uuid4())
     session = CallSession(call_id, writer)
     log.info("AudioSocket connection from %s", peer)
@@ -2524,6 +1622,7 @@ async def handle_client(reader, writer):
             caller_digits = re.sub(r"\D", "", registered_caller)
             if caller_digits:
                 session.original_caller = caller_digits
+                session.ticket_data["caller"] = caller_digits
                 session.ticket_data["contact"] = caller_digits
                 session.contact_trusted = True
                 session.mark_ticket_field("contact", "callerid", None, True)
@@ -2538,9 +1637,6 @@ async def handle_client(reader, writer):
                     session.contact_trusted = True
                     session.ticket_data["company"] = matched_customer["name"]
                     session.mark_ticket_field("company", "callerid_directory", match_score, True)
-                    if matched_customer.get("phone"):
-                        session.ticket_data["contact"] = matched_customer["phone"]
-                        session.mark_ticket_field("contact", "callerid_directory", None, True)
                 else:
                     # Preserve the actual inbound CallerID separately from any
                     # contact number later recognized or corrected by STT.
@@ -2594,7 +1690,7 @@ async def handle_client(reader, writer):
                 silent=True,
                 warning_text=(
                     "UWAGA: Rozmówca rozłączył się po podaniu opisu problemu, "
-                    "bez końcowego potwierdzenia danych."
+                    "przed zakończeniem rozmowy."
                 ),
             )
 

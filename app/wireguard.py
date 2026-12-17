@@ -39,3 +39,27 @@ def apply_config(config_text: str, enable: bool = True):
         if p.returncode != 0:
             raise RuntimeError((p.stderr or p.stdout or "Nie udało się uruchomić wg0").strip())
     return status()
+
+
+def recover_enabled_tunnel():
+    """Only recover a tunnel explicitly enabled by the administrator."""
+    enabled = subprocess.run(
+        ["systemctl", "is-enabled", "wg-quick@wg0"],
+        capture_output=True, text=True, timeout=5,
+    )
+    if enabled.returncode != 0 or enabled.stdout.strip() != "enabled":
+        return False
+    if not WG_CONF.exists():
+        return False
+    active = subprocess.run(
+        ["wg", "show", "wg0"], capture_output=True, text=True, timeout=5,
+    )
+    if active.returncode == 0:
+        return False
+    recovered = subprocess.run(
+        ["systemctl", "restart", "wg-quick@wg0"],
+        capture_output=True, text=True, timeout=25,
+    )
+    if recovered.returncode != 0:
+        raise RuntimeError("WireGuard recovery failed")
+    return True
