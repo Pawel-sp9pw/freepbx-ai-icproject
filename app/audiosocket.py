@@ -3,6 +3,7 @@ import json
 import logging
 import re
 import struct
+import socket
 import time
 import unicodedata
 import uuid
@@ -1594,6 +1595,15 @@ class CallSession:
 
 async def handle_client(reader, writer):
     peer = writer.get_extra_info("peername")
+    sock = writer.get_extra_info("socket")
+    if sock is not None:
+        try:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for option, value in (("TCP_KEEPIDLE", 30), ("TCP_KEEPINTVL", 10), ("TCP_KEEPCNT", 3)):
+                if hasattr(socket, option):
+                    sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, option), value)
+        except OSError:
+            log.warning("Could not configure AudioSocket TCP keepalive", exc_info=True)
     call_id = str(uuid.uuid4())
     session = CallSession(call_id, writer)
     log.info("AudioSocket connection from %s", peer)
