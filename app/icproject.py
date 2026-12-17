@@ -139,3 +139,64 @@ class ICProjectClient:
             if not r.is_success:
                 raise RuntimeError(f"IC Project HTTP {r.status_code}: {r.text[:500]}")
             return r.json()
+
+
+    async def resolve_contractor(self, slug):
+        self._check_auth()
+        slug = str(slug or "").strip()
+        if not slug:
+            return None
+        try:
+            return str(uuid.UUID(slug))
+        except ValueError:
+            pass
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.get(
+                f"{self.base_url}/crm/contractors",
+                params={"pagination": 0},
+                headers=self.headers,
+            )
+            response.raise_for_status()
+            rows = response.json()
+        if isinstance(rows, dict):
+            rows = rows.get("hydra:member", rows.get("items", rows.get("data", [])))
+        matches = [row for row in rows if isinstance(row, dict)
+                   and str(row.get("shortCode", "")).lower() == slug.lower()]
+        if len(matches) != 1:
+            raise RuntimeError("Nie znaleziono jednoznacznego kontrahenta ICP dla podanego sluga.")
+        return str(uuid.UUID(str(matches[0].get("id") or matches[0].get("contractorId"))))
+
+    async def create_ticket(self, ticket, contractor_slug="", priority=30):
+        self._check_auth()
+        contractor_id = await self.resolve_contractor(contractor_slug)
+        company = str(ticket.get("company") or "")
+        caller = str(ticket.get("caller") or ticket.get("contact") or "Numer niedostępny")
+        content = "\n".join([
+            "Źródło: automatyczny asystent telefoniczny PCMED",
+            f"Firma/klient: {company or 'Nierozpoznana'}",
+            f"Numer telefonu: {caller}",
+            "",
+            str(ticket.get("description") or ""),
+            str(ticket.get("summary") or ""),
+        ]).strip()
+        payload = {
+            "subject": str(ticket.get("title") or "Zgłoszenie telefoniczne")[:250],
+            "isInternal": True,
+            "allowForAttachments": True,
+            "priority": int(priority),
+            "content": content[:100000],
+        }
+        if company:
+            payload["clientName"] = company[:200]
+        if contractor_id:
+            payload["contractorId"] = contractor_id
+        if payload["priority"] not in (10, 20, 30):
+            raise ValueError("Nieprawidłowy priorytet Ticket.")
+        async with httpx.AsyncClient(timeout=20) as client:
+            response = await client.post(
+                f"{self.base_url}/ticket/tickets",
+                headers=self.headers, json=payload,
+            )
+            if not response.is_success:
+                raise RuntimeError(f"IC Project Ticket HTTP {response.status_code}: {response.text[:500]}")
+            return response.json()
