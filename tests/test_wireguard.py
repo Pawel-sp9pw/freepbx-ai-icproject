@@ -30,3 +30,25 @@ class WireGuardRestartTests(unittest.TestCase):
         run.return_value = SimpleNamespace(returncode=1, stderr="error")
         with self.assertRaises(RuntimeError):
             wireguard.request_restart()
+
+
+class WireGuardHandshakeTests(unittest.TestCase):
+    def test_stale_client(self):
+        self.assertTrue(wireguard.stale_keepalive_peers(
+            "peer 700", "peer 25", "peer 192.0.2.1:51820", 1000))
+
+    def test_recent_client(self):
+        self.assertFalse(wireguard.stale_keepalive_peers(
+            "peer 900", "peer 25", "peer 192.0.2.1:51820", 1000))
+
+    def test_idle_without_keepalive(self):
+        self.assertFalse(wireguard.stale_keepalive_peers(
+            "peer 0", "peer off", "peer 192.0.2.1:51820", 1000))
+
+    def test_never_connected_client(self):
+        self.assertTrue(wireguard.stale_keepalive_peers(
+            "peer 0", "peer 25", "peer 192.0.2.1:51820", 1000))
+
+    def test_healthy_shared_peer_prevents_restart(self):
+        self.assertFalse(wireguard.stale_keepalive_peers(
+            "a 0\nb 950", "a 25\nb off", "a 192.0.2.1:51820\nb (none)", 1000))
