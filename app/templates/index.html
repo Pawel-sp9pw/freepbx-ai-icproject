@@ -30,6 +30,18 @@
     .msg.user{background:#eef4ff}.msg.assistant{background:#eef9ee}
     .call-tools{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
     .copy-status{margin-left:6px}
+    [hidden]{display:none!important}
+    body{max-width:1260px;margin:20px auto}
+    .card h2{margin:0 0 12px;font-size:1.2rem}
+    .panel-nav{position:sticky;top:0;z-index:20;background:#f6f7f9;padding:10px 0 8px;border-bottom:1px solid #dce1e8;margin-top:12px}
+    .panel-nav-inner,.nav-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+    .panel-nav button{margin:0;font-size:.9rem}
+    .panel-nav-inner button{background:#e8edf5;color:#26364b}
+    .panel-nav-inner button[aria-current="page"]{background:#203951;color:#fff}
+    .nav-actions{margin-top:8px;justify-content:flex-end}
+    .save-bar{display:flex;justify-content:flex-end;margin-bottom:20px}
+    .card textarea{min-height:90px}
+    @media(max-width:700px){.panel-nav-inner{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.panel-nav-inner button{white-space:nowrap;flex-shrink:0}.nav-actions{justify-content:flex-start}.panel-nav{padding-top:6px}}
     @media(max-width:700px){.grid{grid-template-columns:1fr} table{font-size:.82em}}
   </style>
 </head>
@@ -38,8 +50,25 @@
   <div class="muted">Lokalny voicebot: AudioSocket + Whisper + Piper + IC Project · Wersja uruchomiona: <code id="runningRevision">sprawdzanie…</code></div>
 
 
-  <div class="card">
-    <h2>Monitoring</h2>
+  <nav class="panel-nav" aria-label="Sekcje panelu">
+    <div class="panel-nav-inner">
+      <button type="button" data-tab="monitoring">Monitoring</button>
+      <button type="button" data-tab="calls">Rozmowy</button>
+      <button type="button" data-tab="icp">IC Project</button>
+      <button type="button" data-tab="network">FreePBX / VPN</button>
+      <button type="button" data-tab="directory">Klienci i słowniki</button>
+      <button type="button" data-tab="speech">STT / TTS</button>
+      <button type="button" data-tab="agent">Agent</button>
+      <button type="button" data-tab="maintenance">Administracja</button>
+    </div>
+    <div class="nav-actions">
+      <button type="button" class="test" onclick="showPanel('maintenance')">Aktualizacja</button>
+      <button type="button" class="test" onclick="showPanel('network');restartWireGuard()">Restart VPN</button>
+      <button type="submit" form="settingsForm" class="primary" id="navSave">Zapisz konfigurację</button>
+    </div>
+  </nav>
+  <div class="card" data-panel="monitoring">
+      <h2>Monitoring</h2>
     <div class="status-grid" id="dashboardServices">
       <div class="status-box"><strong>Ładowanie...</strong><span class="muted">status usług</span></div>
     </div>
@@ -110,8 +139,8 @@
     <span id="dashboardResult"></span>
   </div>
 
-  <div class="card">
-    <h2>Rozmowy</h2>
+  <div class="card" data-panel="calls">
+      <h2>Rozmowy</h2>
     <p class="muted">Historia jest zapisywana lokalnie w SQLite od momentu instalacji tej wersji.</p>
     <div class="call-tools" style="align-items:end;margin:8px 0 12px 0">
       <label style="margin:0;max-width:150px">Ostatnie X rozmów
@@ -147,8 +176,8 @@
   </div>
 
 
-<div class="card">
-    <h2>Aktualizacja</h2>
+<div class="card" data-panel="maintenance">
+      <h2>Aktualizacja</h2>
     <p class="muted">
       Aktualizuje kod agenta i panelu z repozytorium GitHub, zależności Python oraz jednostki systemd.
       Ustawienia lokalne i baza rozmów nie są usuwane.
@@ -158,8 +187,8 @@
     <pre id="updateLog" style="display:none;max-height:280px;overflow:auto;background:#111;color:#eee;padding:10px;border-radius:8px;white-space:pre-wrap"></pre>
   </div>
 
-  <div class="card">
-    <h2>Testy regresyjne / bezpieczeństwa</h2>
+  <div class="card" data-panel="maintenance">
+      <h2>Testy regresyjne / bezpieczeństwa</h2>
     <p class="muted">
       Uruchamia lokalny zestaw testów bezpieczeństwa i logiki rozmowy.
       Testy nie są uruchamiane podczas aktywnej rozmowy.
@@ -173,8 +202,8 @@
   <p class="ok">Ustawienia zapisane.</p>
   {% endif %}
 
-  <form method="post" action="/save">
-    <div class="card">
+  <form method="post" action="/save" id="settingsForm">
+    <div class="card" data-panel="speech">
       <h2>Profil wydajności</h2>
       <p class="muted">
         Profile dotyczą wyłącznie rozpoznawania mowy Whisper. Agent działa bez LLM.
@@ -204,7 +233,7 @@
       <div id="performanceProfileResult" class="muted" style="margin-top:8px"></div>
     </div>
 
-    <div class="card">
+    <div class="card" data-panel="speech">
       <h2>Speech-to-text</h2>
       <div class="grid">
         <div><label>Whisper model<input name="whisper_model" value="{{s.whisper_model}}"></label></div>
@@ -261,6 +290,9 @@
         </div>
       </div>
 
+    </div>
+    <div class="card" data-panel="directory">
+      <h2>Klienci i słowniki</h2>
       <label>Słownik klientów z numerami
         <textarea name="customer_directory" placeholder="Virtual World | 792032104&#10;Przychodnia Test | 600100200">{{s.customer_directory}}</textarea>
       </label>
@@ -286,6 +318,44 @@
         <code>hotwords</code> wyłącznie podczas rozpoznawania opisu problemu.
       </div>
 
+    </div>
+    <div class="card" data-panel="network">
+      <h2>WireGuard client</h2>
+      <p class="muted">
+        Opcjonalny tunel do lokalizacji z FreePBX. Konfiguracja jest zapisywana jako
+        <code>/etc/wireguard/wg0.conf</code> z prawami 600. Istniejący klucz prywatny
+        nie jest wyświetlany w panelu.
+      </p>
+      <p>
+        Status:
+        <span id="wgStatus" class="{% if wg.ok and wg.active %}ok{% else %}err{% endif %}">
+          {% if wg.ok and wg.active %}aktywny{% elif wg.ok %}nieaktywny{% else %}błąd{% endif %}
+        </span>
+      </p>
+      <label>Nowa konfiguracja wg0.conf
+        <textarea id="wgConfig" placeholder="[Interface]
+PrivateKey = ...
+Address = 10.20.30.2/32
+
+[Peer]
+PublicKey = ...
+Endpoint = vpn.example.pl:51820
+AllowedIPs = 192.168.10.0/24
+PersistentKeepalive = 25"></textarea>
+      </label>
+      <label style="font-weight:400">
+        <input id="wgEnable" type="checkbox" checked style="width:auto"> uruchom i włącz przy starcie
+      </label>
+      <button type="button" class="test" onclick="applyWireGuard()">Zapisz i uruchom WireGuard</button>
+      <button type="button" class="test" id="wgRestart" onclick="restartWireGuard()">Restartuj WireGuard</button>
+      <button type="button" class="test" onclick="refreshWireGuardStatus()">Odśwież status</button>
+      <p class="muted">Restart korzysta z zapisanej konfiguracji, również gdy tunel jest nieaktywny. Jeśli panel działa przez ten tunel, połączenie z panelem może chwilowo zniknąć.</p>
+      <span id="wgResult"></span>
+    </div>
+
+
+    <div class="card" data-panel="network">
+      <h2>FreePBX / CallerID</h2>
       <label>Token CallerID z FreePBX
         <input id="callerIdApiKey" name="callerid_api_key" value="{{s.callerid_api_key}}" readonly>
       </label>
@@ -314,7 +384,7 @@ exten => s,1,NoOp(AI IC Project Agent)
       </label>
     </div>
 
-    <div class="card">
+    <div class="card" data-panel="speech">
       <h2>TTS / Piper</h2>
       <div class="grid">
         <div><label>URL Piper<input name="piper_url" value="{{s.piper_url}}"></label></div>
@@ -324,7 +394,7 @@ exten => s,1,NoOp(AI IC Project Agent)
       <span id="piperResult"></span>
     </div>
 
-    <div class="card">
+    <div class="card" data-panel="icp">
       <h2>IC Project</h2>
       <label>Tryb integracji
         <select name="icp_mode" id="icpMode" onchange="toggleICPMode()">
@@ -337,11 +407,7 @@ exten => s,1,NoOp(AI IC Project Agent)
         <label>Priorytet Ticket <select name="icp_ticket_priority">{% for p in [30,20,10] %}<option value="{{p}}" {% if s.icp_ticket_priority == p %}selected{% endif %}>{{p}}</option>{% endfor %}</select></label>
         <p class="muted">Ticket nie wymaga projektu ani kolumny. Kontrahent jest wspólny dla zgłoszeń; firma dzwoniącego jest zapisywana w treści.</p>
       </div>
-      <p class="muted">
-        Wpisz Instance slug i token. Projekt możesz wybrać z listy. Dla tablicy wklej
-        pełny URL albo sam slug z końca adresu, np. <code>e12be5</code>. Panel pobierze
-        właściwe ID tablicy i jej kolumny z API IC Project.
-      </p>
+      <p class="muted">Wpisz Instance slug i token API. Pozostaw token pusty, aby zachować zapisany.</p>
 
       <div class="grid">
         <div>
@@ -357,6 +423,7 @@ exten => s,1,NoOp(AI IC Project Agent)
       </div>
 
       <div id="icpTaskSettings">
+      <p class="muted">Wybierz projekt i kolumnę tablicy dla trybu Task.</p>
       <button type="button" class="test" onclick="loadICPProjects()">Pobierz projekty</button>
       <span id="icpDiscoveryResult"></span>
 
@@ -412,42 +479,7 @@ exten => s,1,NoOp(AI IC Project Agent)
       <span id="icpResult"></span>
     </div>
 
-    <div class="card">
-      <h2>WireGuard client</h2>
-      <p class="muted">
-        Opcjonalny tunel do lokalizacji z FreePBX. Konfiguracja jest zapisywana jako
-        <code>/etc/wireguard/wg0.conf</code> z prawami 600. Istniejący klucz prywatny
-        nie jest wyświetlany w panelu.
-      </p>
-      <p>
-        Status:
-        <span id="wgStatus" class="{% if wg.ok and wg.active %}ok{% else %}err{% endif %}">
-          {% if wg.ok and wg.active %}aktywny{% elif wg.ok %}nieaktywny{% else %}błąd{% endif %}
-        </span>
-      </p>
-      <label>Nowa konfiguracja wg0.conf
-        <textarea id="wgConfig" placeholder="[Interface]
-PrivateKey = ...
-Address = 10.20.30.2/32
-
-[Peer]
-PublicKey = ...
-Endpoint = vpn.example.pl:51820
-AllowedIPs = 192.168.10.0/24
-PersistentKeepalive = 25"></textarea>
-      </label>
-      <label style="font-weight:400">
-        <input id="wgEnable" type="checkbox" checked style="width:auto"> uruchom i włącz przy starcie
-      </label>
-      <button type="button" class="test" onclick="applyWireGuard()">Zapisz i uruchom WireGuard</button>
-      <button type="button" class="test" id="wgRestart" onclick="restartWireGuard()">Restartuj WireGuard</button>
-      <button type="button" class="test" onclick="refreshWireGuardStatus()">Odśwież status</button>
-      <p class="muted">Restart korzysta z zapisanej konfiguracji, również gdy tunel jest nieaktywny. Jeśli panel działa przez ten tunel, połączenie z panelem może chwilowo zniknąć.</p>
-      <span id="wgResult"></span>
-    </div>
-
-
-    <div class="card">
+    <div class="card" data-panel="maintenance">
       <h2>Zmiana hasła administratora</h2>
       <p class="muted">Hasło dotyczy logowania do tego panelu. Minimum 12 znaków.</p>
       <label>Bieżące hasło<input id="currentPassword" type="password" autocomplete="current-password"></label>
@@ -457,16 +489,37 @@ PersistentKeepalive = 25"></textarea>
       <span id="passwordResult"></span>
     </div>
 
-    <div class="card">
+    <div class="card" data-panel="agent">
       <h2>Agent</h2>
       <label>Powitanie<textarea name="greeting">{{s.greeting}}</textarea></label>
       <label>Maksymalna liczba tur<input type="number" name="max_turns" value="{{s.max_turns}}"></label>
     </div>
 
-    <button class="primary" type="submit">Zapisz konfigurację</button>
+    <div id="bottomSave" class="save-bar"><button class="primary" type="submit">Zapisz konfigurację</button></div>
   </form>
 
   <script>
+  const panelNames=['monitoring','calls','icp','network','directory','speech','agent','maintenance'];
+  function showPanel(name, updateHash=true){
+    if(!panelNames.includes(name)) name='monitoring';
+    document.querySelectorAll('[data-panel]').forEach(el=>{el.hidden=el.dataset.panel!==name});
+    document.querySelectorAll('[data-tab]').forEach(el=>{
+      if(el.dataset.tab===name) el.setAttribute('aria-current','page');
+      else el.removeAttribute('aria-current');
+    });
+    const editable=['icp','directory','speech','agent','network'].includes(name);
+    document.getElementById('bottomSave').hidden=!editable;
+    document.getElementById('navSave').hidden=!editable;
+    if(updateHash) history.replaceState(null,'','#'+name);
+    try{sessionStorage.setItem('pcmedAdminTab',name)}catch(e){}
+    window.scrollTo(0,0);
+  }
+  document.querySelectorAll('[data-tab]').forEach(el=>el.addEventListener('click',()=>showPanel(el.dataset.tab)));
+  let initialPanel=location.hash.slice(1);
+  if(!initialPanel){try{initialPanel=sessionStorage.getItem('pcmedAdminTab')}catch(e){}}
+  showPanel(initialPanel||'monitoring');
+  window.addEventListener('hashchange',()=>showPanel(location.hash.slice(1),false));
+
   function toggleICPMode(){
     const ticket=document.getElementById("icpMode").value==="ticket";
     document.getElementById("icpTicketSettings").hidden=!ticket;
