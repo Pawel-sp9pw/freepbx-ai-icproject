@@ -16,7 +16,7 @@ from .config import load_settings, save_settings, encrypt_secret, decrypt_secret
 from .icproject import ICProjectClient
 from .audiosocket import start_audiosocket_server
 from .stt import get_model
-from .wireguard import status as wireguard_status, apply_config as wireguard_apply, recover_enabled_tunnel
+from .wireguard import status as wireguard_status, apply_config as wireguard_apply, recover_enabled_tunnel, request_restart
 from .monitoring import init_db, runtime_status, service_status, linux_resource_status, resource_history, list_calls, count_calls, get_call, get_recent_calls_with_messages
 from .call_registry import register_caller, last_registration
 
@@ -491,6 +491,20 @@ async def test_piper():
 @app.get("/api/wireguard/status")
 async def api_wireguard_status():
     return wireguard_status()
+
+@app.post("/api/wireguard/restart")
+async def api_wireguard_restart(request: Request):
+    # Require a same-origin UI request or explicit non-simple API header.
+    if request.headers.get("X-WireGuard-Action") != "restart":
+        raise HTTPException(status_code=403, detail="Brak nagłówka restartu.")
+    try:
+        result = await asyncio.to_thread(request_restart)
+        logging.getLogger("wireguard").info("Manual WireGuard restart queued")
+        return result
+    except Exception as e:
+        logging.getLogger("wireguard").exception("Manual WireGuard restart failed")
+        return {"ok": False, "message": str(e)}
+
 
 @app.post("/api/wireguard/apply")
 async def api_wireguard_apply(
