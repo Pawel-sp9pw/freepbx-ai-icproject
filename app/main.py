@@ -89,11 +89,38 @@ async def _prewarm_whisper():
         logging.getLogger("main").exception("Whisper pre-warm failed; lazy load will remain available")
 
 
+async def supervise_audiosocket():
+    logger = logging.getLogger("audiosocket.supervisor")
+    while True:
+        try:
+            await start_audiosocket_server()
+            logger.warning("AudioSocket listener stopped; restarting")
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("AudioSocket listener failed; retry in 5 seconds")
+        await asyncio.sleep(5)
+
+
+def running_revision():
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"],
+            cwd=Path(__file__).resolve().parent.parent,
+            text=True, timeout=3,
+        ).strip()
+    except Exception:
+        return "unknown"
+
+
+RUNNING_REVISION = running_revision()
+
+
 @app.on_event("startup")
 async def startup():
     init_db()
     ensure_callerid_api_key()
-    asyncio.create_task(start_audiosocket_server())
+    asyncio.create_task(supervise_audiosocket())
     asyncio.create_task(_prewarm_whisper())
 
 @app.get("/api/health")
@@ -135,7 +162,7 @@ async def last_call_metadata():
 async def update_status():
     state = UPDATE_STATE_FILE.read_text().strip() if UPDATE_STATE_FILE.exists() else "idle"
     log = UPDATE_LOG_FILE.read_text(errors="replace")[-12000:] if UPDATE_LOG_FILE.exists() else ""
-    return {"state": state, "log": log}
+    return {"state": state, "log": log, "running_revision": RUNNING_REVISION}
 
 
 @app.post("/api/update/start")
