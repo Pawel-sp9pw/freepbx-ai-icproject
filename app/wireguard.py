@@ -63,3 +63,16 @@ def recover_enabled_tunnel():
     if recovered.returncode != 0:
         raise RuntimeError("WireGuard recovery failed")
     return True
+
+
+def request_restart():
+    """Queue restart in systemd so it survives a lost HTTP connection."""
+    if not WG_CONF.is_file():
+        raise RuntimeError("Brak zapisanej konfiguracji wg0.conf.")
+    result = subprocess.run(
+        ["systemctl", "--no-block", "restart", "wg-quick@wg0.service"],
+        capture_output=True, text=True, timeout=10,
+    )
+    if result.returncode:
+        raise RuntimeError("Nie udało się zlecić restartu WireGuard: " + result.stderr.strip())
+    return {"ok": True, "message": "Zlecono restart WireGuard. Sprawdź status po ponownym połączeniu."}
