@@ -185,6 +185,7 @@ class FullConversationFlowTests(unittest.IsolatedAsyncioTestCase):
             {"name": "Przychodnia Vena", "phone": "343295351"},
         ]
         await h.start()
+        await h.user("Nie działa drukarka.", score=-0.2)
 
         self.assertEqual(h.session.stt_prompt_for_state(), "")
         self.assertEqual(h.session.stt_hotwords_for_state(), "")
@@ -206,6 +207,7 @@ class FullConversationFlowTests(unittest.IsolatedAsyncioTestCase):
         h = ConversationHarness()
         h.session.customer_directory = [{"name": "Pizzeria Roma", "phone": "600100200"}]
         await h.start()
+        await h.user("Nie działa drukarka.", score=-0.2)
         self.assertEqual(h.session.stt_prompt_for_state(), "")
         self.assertEqual(h.session.stt_hotwords_for_state(), "")
 
