@@ -438,6 +438,8 @@ async def test_icp(
     icp_instance: str = Form(""),
     icp_token: str = Form(""),
     icp_board_column: str = Form(""),
+    icp_mode: str = Form("ticket"),
+    icp_contractor_slug: str = Form("445efa"),
 ):
     s = load_settings()
 
@@ -446,6 +448,15 @@ async def test_icp(
     board_column = icp_board_column.strip() or s.get("icp_board_column", "")
 
     client = ICProjectClient(instance, token, board_column)
+    if icp_mode == "ticket":
+        try:
+            contractor_id = await client.resolve_contractor(icp_contractor_slug)
+            async with httpx.AsyncClient(timeout=15) as http:
+                response = await http.get(f"{client.base_url}/ticket/tickets", headers=client.headers, params={"page": 1})
+                response.raise_for_status()
+            return {"ok": True, "message": "Odczyt Ticket OK; kontrahent: " + str(contractor_id or "brak") + ". Test nie tworzy zgłoszenia."}
+        except Exception as e:
+            return {"ok": False, "message": str(e)}
     ok, message = await client.test()
     return {"ok": ok, "message": message}
 
