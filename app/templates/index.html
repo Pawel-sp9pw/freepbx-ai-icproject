@@ -427,7 +427,9 @@ PersistentKeepalive = 25"></textarea>
         <input id="wgEnable" type="checkbox" checked style="width:auto"> uruchom i włącz przy starcie
       </label>
       <button type="button" class="test" onclick="applyWireGuard()">Zapisz i uruchom WireGuard</button>
+      <button type="button" class="test" id="wgRestart" onclick="restartWireGuard()">Restartuj WireGuard</button>
       <button type="button" class="test" onclick="refreshWireGuardStatus()">Odśwież status</button>
+      <p class="muted">Restart korzysta z zapisanej konfiguracji, również gdy tunel jest nieaktywny. Jeśli panel działa przez ten tunel, połączenie z panelem może chwilowo zniknąć.</p>
       <span id="wgResult"></span>
     </div>
 
@@ -1509,6 +1511,50 @@ PersistentKeepalive = 25"></textarea>
       result.textContent=' BŁĄD — '+e;
       result.className='err';
     }
+  }
+
+  async function restartWireGuard(){
+    if(!confirm('Restartować WireGuard? Aktywne połączenia przez tunel mogą zostać przerwane.')) return;
+    const button=document.getElementById('wgRestart');
+    const el=document.getElementById('wgResult');
+    button.disabled=true;
+    el.textContent=' zlecam restart...';
+    el.className='warn';
+    try{
+      const r=await fetch('/api/wireguard/restart',{
+        method:'POST', headers:{'X-WireGuard-Action':'restart'},
+        cache:'no-store'
+      });
+      const j=await r.json();
+      if(!r.ok || !j.ok){
+        el.textContent=' BŁĄD — '+(j.message || j.detail || r.status);
+        el.className='err';
+        button.disabled=false;
+        return;
+      }
+      el.textContent=' '+j.message;
+    }catch(e){
+      el.textContent=' Utracono dostęp do panelu. Restart mógł zostać zlecony; sprawdzam status.';
+    }
+    for(let i=0;i<12;i++){
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      try{
+        const r=await fetch('/api/wireguard/status',{cache:'no-store',signal:AbortSignal.timeout(4000)});
+        if(!r.ok) continue;
+        const j=await r.json();
+        if(j.ok && j.active){
+          document.getElementById('wgStatus').textContent='aktywny';
+          document.getElementById('wgStatus').className='ok';
+          el.textContent=' Interfejs WireGuard aktywny. Sprawdź komunikację z centralą.';
+          el.className='ok';
+          button.disabled=false;
+          return;
+        }
+      }catch(e){}
+    }
+    el.textContent=' Nie potwierdzono aktywności interfejsu. Odśwież status po odzyskaniu dostępu.';
+    el.className='warn';
+    button.disabled=false;
   }
 
   async function applyWireGuard(){
