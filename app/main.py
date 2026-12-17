@@ -16,7 +16,7 @@ from .config import load_settings, save_settings, encrypt_secret, decrypt_secret
 from .icproject import ICProjectClient
 from .audiosocket import start_audiosocket_server
 from .stt import get_model
-from .wireguard import status as wireguard_status, apply_config as wireguard_apply
+from .wireguard import status as wireguard_status, apply_config as wireguard_apply, recover_enabled_tunnel
 from .monitoring import init_db, runtime_status, service_status, linux_resource_status, resource_history, list_calls, count_calls, get_call, get_recent_calls_with_messages
 from .call_registry import register_caller, last_registration
 
@@ -89,6 +89,17 @@ async def _prewarm_whisper():
         logging.getLogger("main").exception("Whisper pre-warm failed; lazy load will remain available")
 
 
+async def supervise_wireguard():
+    logger = logging.getLogger("wireguard.supervisor")
+    while True:
+        await asyncio.sleep(30)
+        try:
+            if await asyncio.to_thread(recover_enabled_tunnel):
+                logger.info("WireGuard interface recovered")
+        except Exception:
+            logger.exception("WireGuard recovery check failed")
+
+
 async def supervise_audiosocket():
     logger = logging.getLogger("audiosocket.supervisor")
     while True:
@@ -121,6 +132,7 @@ async def startup():
     init_db()
     ensure_callerid_api_key()
     asyncio.create_task(supervise_audiosocket())
+    asyncio.create_task(supervise_wireguard())
     asyncio.create_task(_prewarm_whisper())
 
 @app.get("/api/health")
