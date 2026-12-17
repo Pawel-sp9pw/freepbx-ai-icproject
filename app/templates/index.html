@@ -118,6 +118,7 @@
 
     <div id="resourceAlerts" style="margin-top:12px"></div>
 
+    <details style="margin-top:12px"><summary style="cursor:pointer;font-weight:600">Szczegóły zasobów i historia 24 h</summary>
     <div class="status-grid">
       <div class="status-box">
         <strong>Zużycie per proces</strong>
@@ -135,6 +136,7 @@
       <div id="resourceHistoryChart" style="margin-top:8px"></div>
     </div>
 
+    </details>
     <button type="button" class="test" onclick="refreshDashboard()">Odśwież monitoring</button>
     <span id="dashboardResult"></span>
   </div>
@@ -332,6 +334,10 @@
           {% if wg.ok and wg.active %}aktywny{% elif wg.ok %}nieaktywny{% else %}błąd{% endif %}
         </span>
       </p>
+      <button type="button" class="test" id="wgRestart" onclick="restartWireGuard()">Restartuj WireGuard</button>
+      <button type="button" class="test" onclick="refreshWireGuardStatus()">Odśwież status</button>
+      <span id="wgResult"></span>
+      <details style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Konfiguracja tunelu</summary>
       <label>Nowa konfiguracja wg0.conf
         <textarea id="wgConfig" placeholder="[Interface]
 PrivateKey = ...
@@ -347,10 +353,8 @@ PersistentKeepalive = 25"></textarea>
         <input id="wgEnable" type="checkbox" checked style="width:auto"> uruchom i włącz przy starcie
       </label>
       <button type="button" class="test" onclick="applyWireGuard()">Zapisz i uruchom WireGuard</button>
-      <button type="button" class="test" id="wgRestart" onclick="restartWireGuard()">Restartuj WireGuard</button>
-      <button type="button" class="test" onclick="refreshWireGuardStatus()">Odśwież status</button>
+      </details>
       <p class="muted">Restart korzysta z zapisanej konfiguracji, również gdy tunel jest nieaktywny. Jeśli panel działa przez ten tunel, połączenie z panelem może chwilowo zniknąć.</p>
-      <span id="wgResult"></span>
     </div>
 
 
@@ -368,6 +372,7 @@ PersistentKeepalive = 25"></textarea>
         <button type="button" class="test" onclick="refreshCallerIdStatus()">Sprawdź ostatni CallerID</button>
         <span id="callerIdStatus" class="muted"></span>
       </div>
+      <details style="margin-top:14px"><summary style="cursor:pointer;font-weight:600">Przykład konfiguracji Asterisk</summary>
       <label>Przykład do <code>extensions_custom.conf</code>
         <textarea readonly style="min-height:300px">[ai-icproject]
 exten => s,1,NoOp(AI IC Project Agent)
@@ -382,6 +387,7 @@ exten => s,1,NoOp(AI IC Project Agent)
  same => n,AudioSocket(${AI_UUID},10.0.0.21:9019)
  same => n,Hangup()</textarea>
       </label>
+      </details>
     </div>
 
     <div class="card" data-panel="speech">
