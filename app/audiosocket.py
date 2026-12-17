@@ -1142,9 +1142,17 @@ class CallSession:
             except Exception:
                 log.warning("[%s] Could not persist ticket snapshot", self.call_id, exc_info=True)
 
-            created = await client.create_task(ticket, self.settings.get("icp_priority", "normal"))
+            if self.settings.get("icp_mode", "ticket") == "task":
+                created = await client.create_task(ticket, self.settings.get("icp_priority", "normal"))
+            else:
+                created = await client.create_ticket(
+                    ticket, self.settings.get("icp_contractor_slug", "445efa"),
+                    self.settings.get("icp_ticket_priority", 30),
+                )
             ticket_no = created.get("number") or created.get("shortCode") or ""
             self.ticket_ref = str(ticket_no or created.get("id") or "")
+            if not self.ticket_ref:
+                raise RuntimeError("API ICP nie zwróciło identyfikatora zgłoszenia.")
             self.final_status = "completed_uncertain" if uncertain else "completed"
             if not silent:
                 await self.say(
