@@ -35,7 +35,7 @@
 </head>
 <body>
   <h1>FreePBX AI → IC Project</h1>
-  <div class="muted">Lokalny voicebot: AudioSocket + Whisper + Piper + IC Project</div>
+  <div class="muted">Lokalny voicebot: AudioSocket + Whisper + Piper + IC Project · Wersja uruchomiona: <code id="runningRevision">sprawdzanie…</code></div>
 
 
   <div class="card">
@@ -547,11 +547,11 @@ PersistentKeepalive = 25"></textarea>
         fp.textContent='połączony — trwa rozmowa';
         fp.className='badge ok';
       }else if(j.freepbx_last_seen){
-        fp.textContent='ostatnio widziany';
+        fp.textContent='oczekuje na połączenie';
         fp.className='badge warn';
       }else{
-        fp.textContent='brak połączeń';
-        fp.className='badge err';
+        fp.textContent='jeszcze bez rozmów';
+        fp.className='badge warn';
       }
       fpd.textContent=(j.freepbx_last_peer ? 'Peer: '+j.freepbx_last_peer+' · ' : '')+
         (j.freepbx_last_seen ? 'ostatnio: '+formatDate(j.freepbx_last_seen) : 'FreePBX nie połączył się jeszcze z AudioSocket');
@@ -1106,6 +1106,8 @@ PersistentKeepalive = 25"></textarea>
       const r=await fetch('/api/tests/status',{cache:'no-store'});
       const j=await r.json();
       const state=j.state || 'idle';
+      const revision=document.getElementById('runningRevision');
+      if(revision){revision.textContent=(j.running_revision || 'nieznana').slice(0,12); revision.title=j.running_revision || ''; }
 
       if(state==='running' || state==='starting'){
         status.textContent=' testy trwają...';
