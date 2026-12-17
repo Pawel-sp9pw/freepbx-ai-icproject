@@ -1,5 +1,13 @@
 from pathlib import Path
 import subprocess
+import time
+import logging
+import threading
+
+log = logging.getLogger(__name__)
+_recovery_lock = threading.Lock()
+_last_restart = None
+_stale_checks = 0
 
 WG_DIR = Path("/etc/wireguard")
 WG_CONF = WG_DIR / "wg0.conf"
@@ -41,28 +49,77 @@ def apply_config(config_text: str, enable: bool = True):
     return status()
 
 
+def stale_keepalive_peers(handshakes, keepalives, endpoints, now):
+    """Only judge peers expected to generate traffic without user activity."""
+    def rows(raw):
+        return dict(line.split(None, 1) for line in raw.splitlines() if line.strip())
+
+    timestamps = rows(handshakes)
+    intervals = rows(keepalives)
+    remote = rows(endpoints)
+    expected = [
+        peer for peer, interval in intervals.items()
+        if interval.isdigit() and 0 < int(interval) <= 60
+        and remote.get(peer, "(none)") != "(none)"
+    ]
+    # A working peer is evidence against restarting a shared interface.
+    if not expected or any(
+        int(stamp) > 0 and now - int(stamp) < 240
+        for stamp in timestamps.values() if stamp.isdigit()
+    ):
+        return False
+    return all(
+        timestamps.get(peer, "").isdigit()
+        and (int(timestamps[peer]) == 0 or now - int(timestamps[peer]) >= 240)
+        for peer in expected
+    )
+
+
 def recover_enabled_tunnel():
-    """Only recover a tunnel explicitly enabled by the administrator."""
-    enabled = subprocess.run(
-        ["systemctl", "is-enabled", "wg-quick@wg0"],
-        capture_output=True, text=True, timeout=5,
-    )
-    if enabled.returncode != 0 or enabled.stdout.strip() != "enabled":
-        return False
-    if not WG_CONF.exists():
-        return False
-    active = subprocess.run(
-        ["wg", "show", "wg0"], capture_output=True, text=True, timeout=5,
-    )
-    if active.returncode == 0:
-        return False
-    recovered = subprocess.run(
-        ["systemctl", "restart", "wg-quick@wg0"],
-        capture_output=True, text=True, timeout=25,
-    )
-    if recovered.returncode != 0:
-        raise RuntimeError("WireGuard recovery failed")
-    return True
+    """Recover missing interfaces or stale handshakes on enabled client tunnels."""
+    global _last_restart, _stale_checks
+    with _recovery_lock:
+        enabled = subprocess.run(
+            ["systemctl", "is-enabled", "wg-quick@wg0"],
+            capture_output=True, text=True, timeout=5,
+        )
+        if enabled.returncode != 0 or enabled.stdout.strip() != "enabled" or not WG_CONF.exists():
+            _stale_checks = 0
+            return False
+
+        def wg(field):
+            return subprocess.run(
+                ["wg", "show", "wg0", field],
+                capture_output=True, text=True, timeout=5,
+            )
+
+        handshakes = wg("latest-handshakes")
+        missing = handshakes.returncode != 0
+        if not missing:
+            keepalives = wg("persistent-keepalive")
+            endpoints = wg("endpoints")
+            if keepalives.returncode or endpoints.returncode:
+                _stale_checks = 0
+                return False
+            stale = stale_keepalive_peers(
+                handshakes.stdout, keepalives.stdout, endpoints.stdout, time.time()
+            )
+            _stale_checks = _stale_checks + 1 if stale else 0
+            if _stale_checks < 3:
+                return False
+        now = time.monotonic()
+        if _last_restart is not None and now - _last_restart < 180:
+            return False
+        _last_restart = now
+        _stale_checks = 0
+        log.warning("WireGuard recovery: %s", "missing interface" if missing else "stale keepalive handshakes")
+        recovered = subprocess.run(
+            ["systemctl", "restart", "wg-quick@wg0"],
+            capture_output=True, text=True, timeout=25,
+        )
+        if recovered.returncode != 0:
+            raise RuntimeError("WireGuard recovery failed")
+        return True
 
 
 def request_restart():
